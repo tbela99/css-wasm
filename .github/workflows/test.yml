@@ -147,10 +147,29 @@ jobs:
           printf '\n%s\n\n%s\n' "Install: \`composer require tbela/css-wasm\`, then \`vendor/bin/css-wasm-install\`" \
             "Parser changes: https://github.com/tbela99/css-parser/releases/tag/v$version" >> "$RUNNER_TEMP/notes.md"
           gh release create "v$version" --target "$GITHUB_SHA" --title "v$version" --notes-file "$RUNNER_TEMP/notes.md"
-      # Packagist reads the new tag from the repository. Without the secrets, the step is skipped
+      # Packagist reads the tags of the repository: the package is updated, or submitted when Packagist does not have it
+      # (https://packagist.org/apidoc: create-package needs the main API token). Without the secrets, a warning
       - name: Update Packagist
-        if: env.PACKAGIST_TOKEN != ''
         run: |
-          curl -fsS --retry 3 -X POST -H 'Content-Type: application/json' \
-            "https://packagist.org/api/update-package?username=$PACKAGIST_USERNAME&apiToken=$PACKAGIST_TOKEN" \
-            -d '{"repository":{"url":"https://github.com/tbela99/css-wasm"}}'
+          if [ -z "$PACKAGIST_USERNAME" ] || [ -z "$PACKAGIST_TOKEN" ]; then
+            echo "::warning::Packagist is not updated: the secrets PACKAGIST_USERNAME and PACKAGIST_TOKEN are not set"
+            exit 0
+          fi
+          post() {
+            curl -sS --retry 3 -X POST -H 'Content-Type: application/json' \
+              -H "Authorization: Bearer $PACKAGIST_USERNAME:$PACKAGIST_TOKEN" \
+              "https://packagist.org/api/$1" -d "{\"repository\":\"https://github.com/$GITHUB_REPOSITORY\"}" || true
+          }
+          success() { jq -e '.status == "success"' <<< "$1" > /dev/null 2>&1; }
+          response=$(post update-package)
+          if success "$response"; then
+            echo "Packagist: updated"
+            exit 0
+          fi
+          echo "Packagist: update-package: $response"
+          response=$(post create-package)
+          if ! success "$response"; then
+            echo "::error::Packagist: create-package: $response"
+            exit 1
+          fi
+          echo "Packagist: submitted"
