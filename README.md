@@ -80,11 +80,28 @@ milliseconds. The settings (environment variables, or `TBela\CSS\Wasm\Runtime::c
 - [examples/example.php](examples/example.php): visitors, the AST, colors
 - [examples/benchmark.php](examples/benchmark.php): the extension and the package, on the same stylesheets
 
+## Tests
+
+The tests of the extension ([tbela99/css](https://github.com/tbela99/css)), copied in [test/](test/), the examples, and
+the examples of the guides of tbela99/css (checked out next to this repository, or `CSS_GUIDES=/path/to/css/files`), run
+by the package. The runner needs no dependency, and runs without php.ini when the extension is installed: it would
+replace the package. It prints a dot per test, and the output of a test when it fails only.
+
+```shell
+composer install-wasm    # once: the module, wasmtime and the compiled module
+composer test            # every test
+composer test -- Color   # the tests whose name contains Color; --part=1/4 runs one test of 4
+composer test:examples   # examples/example.php
+composer test:guides     # the examples of the guides
+```
+
+CI runs them on every supported version of PHP, on linux (glibc, musl), macOS and windows.
+
 ## Changelog
 
 The changes of the package are in [CHANGELOG.md](CHANGELOG.md), the changes of the parser in the
 [TypeScript repository changelog](https://github.com/tbela99/css-parser/blob/master/CHANGELOG.md). The version of the
-package is `Runtime::MODULE_VERSION`: a push to `main` with a new version releases it once the tests pass, with its
+package is `Runtime::MODULE_VERSION`: a push to `master` with a new version releases it once the tests pass, with its
 section of the changelog as the description.
 
 ## License

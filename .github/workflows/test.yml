@@ -1,0 +1,156 @@
+# The tests of the extension (test/, copied from tbela99/css) and the examples of its guides (tbela99/css, next to this
+# repository), run by the package,
+# with every supported PHP version: linux (glibc, musl) and windows on x86_64 and arm64, macOS on arm64.
+# Once they pass on master, the version of the package (Runtime::MODULE_VERSION) is released, when it has no release: the
+# tag v<version>, and the GitHub release described by the section of the version in CHANGELOG.md.
+name: test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # the supported versions of PHP: https://www.php.net/supported-versions.php
+  versions:
+    runs-on: ubuntu-latest
+    outputs:
+      php: ${{ steps.versions.outputs.php }}
+    steps:
+      - uses: actions/checkout@v7
+      # the version of the package has a section in CHANGELOG.md, the description of its release
+      - name: Check the changelog
+        run: php scripts/release-notes.php
+      - name: PHP versions
+        id: versions
+        # bash: with pipefail, a failed download fails the step
+        shell: bash
+        run: |
+          php=$(curl -fsSL --retry 3 https://www.php.net/releases/active.php | jq -ce '[.[] | keys[]] | sort_by(split(".") | map(tonumber)) | select(length > 0)')
+          echo "PHP versions: $php"
+          echo "php=$php" >> "$GITHUB_OUTPUT"
+
+  # linux (glibc), macOS, windows: the PHP of setup-php
+  test:
+    needs: versions
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ${{ fromJSON(needs.versions.outputs.php) }}
+        # windows-11-arm: there is no arm64 build of PHP for windows, setup-php installs the x86_64 one, which runs emulated
+        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest, windows-11-arm]
+    steps:
+      # the css files of the tests and the guides keep their line endings
+      - name: Keep the line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          path: css-wasm
+      - uses: actions/checkout@v7
+        with:
+          repository: tbela99/css
+          # the tests of the WebAssembly package (CSS_PARSER_WASM) are on this branch
+          ref: php_css_parser
+          path: css
+      # zip: css-wasm-install extracts the windows archive of wasmtime with it
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: ffi, zip
+          ini-values: ffi.enable=1
+          coverage: none
+      # the examples of the tests (ExamplesTest, GuidesTest) run php without php.ini: the extensions are then loaded from
+      # C:\php\ext, the default of the windows builds
+      - name: Link C:\php to the directory of PHP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path C:\php)) {
+            New-Item -ItemType Junction -Path C:\php -Target (php -r 'echo dirname(PHP_BINARY);') | Out-Null
+          }
+      # the module (npm registry), the C API of wasmtime (GitHub release), and the compiled module
+      - name: Install
+        run: php css-wasm/bin/css-wasm-install
+      # the tests, the examples, and the examples of the guides of tbela99/css (GuidesTest: ../css/files)
+      - name: Tests
+        working-directory: css-wasm
+        run: php test/run.php
+
+  # linux (musl): the PHP of the official Alpine images. docker run, not `container:`, the actions do not run in an
+  # Alpine container on arm64
+  musl:
+    needs: versions
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ${{ fromJSON(needs.versions.outputs.php) }}
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: css-wasm
+      - uses: actions/checkout@v7
+        with:
+          repository: tbela99/css
+          # the tests of the WebAssembly package (CSS_PARSER_WASM) are on this branch
+          ref: php_css_parser
+          path: css
+      # ffi is not in the image: it is compiled. libgcc: libwasmtime.so is linked to it
+      - name: Build the image
+        run: |
+          docker build -t php-ffi - <<'DOCKERFILE'
+          FROM php:${{ matrix.php }}-cli-alpine
+          RUN apk add --no-cache $PHPIZE_DEPS libffi-dev libgcc \
+              && docker-php-ext-install ffi \
+              && echo 'ffi.enable=1' > "$PHP_INI_DIR/conf.d/ffi.ini"
+          DOCKERFILE
+      # one container: the compiled module is in its temporary directory
+      - name: Install and tests
+        run: |
+          docker run --rm -i -v "$PWD:/work" -w /work/css-wasm php-ffi sh -e <<'SCRIPT'
+          php bin/css-wasm-install < /dev/null
+          php test/run.php < /dev/null
+          SCRIPT
+
+  # a release that already exists is kept as it is
+  release:
+    needs: [test, musl]
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # the release and its tag
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # repository secrets: Settings > Secrets and variables > Actions. The token is the "Main API Token" of
+      # https://packagist.org/profile/
+      PACKAGIST_USERNAME: ${{ secrets.PACKAGIST_USERNAME }}
+      PACKAGIST_TOKEN: ${{ secrets.PACKAGIST_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create the release
+        run: |
+          version=$(php scripts/release-notes.php --version)
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "the release v$version already exists"
+            exit 0
+          fi
+          # the section of the version in CHANGELOG.md, then the installation and the changes of the parser
+          php scripts/release-notes.php > "$RUNNER_TEMP/notes.md"
+          printf '\n%s\n\n%s\n' "Install: \`composer require tbela/css-wasm\`, then \`vendor/bin/css-wasm-install\`" \
+            "Parser changes: https://github.com/tbela99/css-parser/releases/tag/v$version" >> "$RUNNER_TEMP/notes.md"
+          gh release create "v$version" --target "$GITHUB_SHA" --title "v$version" --notes-file "$RUNNER_TEMP/notes.md"
+      # Packagist reads the new tag from the repository. Without the secrets, the step is skipped
+      - name: Update Packagist
+        if: env.PACKAGIST_TOKEN != ''
+        run: |
+          curl -fsS --retry 3 -X POST -H 'Content-Type: application/json' \
+            "https://packagist.org/api/update-package?username=$PACKAGIST_USERNAME&apiToken=$PACKAGIST_TOKEN" \
+            -d '{"repository":{"url":"https://github.com/tbela99/css-wasm"}}'
