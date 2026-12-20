@@ -64,6 +64,9 @@ final class Api
             $files = array_fill(0, count($input), $options['src'] ?? '');
         }
 
+        // windows: the sources of the inline source maps of the css are given to the module (/c/path)
+        $input = array_map(fn (mixed $css): mixed => is_string($css) ? Path::inlineSourceMap($css, toModule: true) : $css, $input);
+
         if (count($input) > 1) {
             $options['inputs'] = array_map(fn (mixed $css, mixed $src): array => ['stream' => $css, 'src' => $src], array_slice($input, 1), array_slice($files, 1));
         }
@@ -149,8 +152,12 @@ final class Api
 
         if ($map === null) {
             $options['loadSourceMap'] = fn (string $url): ?string => self::loadSourceMap($url, $load);
+        } elseif (is_string($map) && str_starts_with(ltrim($map), '{')) {
+            // the json of a source map: windows, its sources are given to the module (/c/path)
+            $options['inputSourceMap'] = Path::sourceMapJson($map, toModule: true);
         } elseif (is_string($map) && str_ends_with($map, '.map') && !str_starts_with($map, 'data:')) {
-            $options['inputSourceMap'] = self::loadSourceMap(\TBela\CSS\resolve($map, $options['cwd'])['absolute'], $load);
+            // windows: the drive of the file is kept
+            $options['inputSourceMap'] = self::loadSourceMap(Path::resolve($map, $options['cwd']), $load);
         }
 
         return $options;
@@ -162,8 +169,8 @@ final class Api
         try {
             $map = self::load($url, '.', ResponseType::JSON, $load);
 
-            // a custom loader may return the text of the file
-            return $map === null || is_string($map) ? $map : json_encode($map, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            // a custom loader may return the text of the file. windows: the sources are given to the module (/c/path)
+            return $map === null ? null : Path::sourceMapJson(is_string($map) ? $map : json_encode($map, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), toModule: true);
         } catch (\Throwable $error) {
             error_log("css-wasm: the input source map is ignored: {$error->getMessage()}");
 

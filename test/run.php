@@ -43,6 +43,12 @@ error_reporting(E_ALL);
 ini_set('display_errors', 'stderr');
 ini_set('memory_limit', '-1');
 
+// only the errors are printed on stderr: the messages that the package logs (error_log(): an input source map that is
+// ignored, ...) are written to a temporary file. The tests that read them set their own log file
+$log = tempnam(sys_get_temp_dir(), 'css-wasm-tests-');
+ini_set('error_log', $log);
+register_shutdown_function(fn () => @unlink($log));
+
 // the warnings, the notices and the deprecations fail the tests
 set_error_handler(function (int $level, string $message, string $file, int $line): bool {
     if ((error_reporting() & $level) === 0) {

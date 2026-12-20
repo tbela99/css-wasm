@@ -82,16 +82,17 @@ milliseconds. The settings (environment variables, or `TBela\CSS\Wasm\Runtime::c
 
 ## Tests
 
-The tests of the extension ([tbela99/css](https://github.com/tbela99/css)), copied in [test/](test/), and the examples,
-run by the package. The runner needs no dependency, and runs without php.ini when the extension is installed: it would
-replace the package.
+The tests of the extension ([tbela99/css](https://github.com/tbela99/css)), copied in [test/](test/), the examples, and
+the examples of the guides of tbela99/css (checked out next to this repository, or `CSS_GUIDES=/path/to/css/files`), run
+by the package. The runner needs no dependency, and runs without php.ini when the extension is installed: it would
+replace the package. It prints a dot per test, and the output of a test when it fails only.
 
 ```shell
 composer install-wasm    # once: the module, wasmtime and the compiled module
-composer test            # the tests and examples/example.php
+composer test            # every test
 composer test -- Color   # the tests whose name contains Color; --part=1/4 runs one test of 4
-composer test:guides     # the examples of the guides of tbela99/css, checked out in ../css
-composer test:all        # all of them
+composer test:examples   # examples/example.php
+composer test:guides     # the examples of the guides
 ```
 
 CI runs them on every supported version of PHP, on linux (glibc, musl), macOS and windows.

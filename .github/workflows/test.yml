@@ -66,8 +66,8 @@ jobs:
           extensions: ffi, zip
           ini-values: ffi.enable=1
           coverage: none
-      # run-examples.php runs php without php.ini: the extensions are then loaded from C:\php\ext, the default of the
-      # windows builds
+      # the examples of the tests (ExamplesTest, GuidesTest) run php without php.ini: the extensions are then loaded from
+      # C:\php\ext, the default of the windows builds
       - name: Link C:\php to the directory of PHP
         if: runner.os == 'Windows'
         shell: pwsh
@@ -78,13 +78,10 @@ jobs:
       # the module (npm registry), the C API of wasmtime (GitHub release), and the compiled module
       - name: Install
         run: php css-wasm/bin/css-wasm-install
+      # the tests, the examples, and the examples of the guides of tbela99/css (GuidesTest: ../css/files)
       - name: Tests
         working-directory: css-wasm
         run: php test/run.php
-      - name: Examples
-        working-directory: css
-        run: |
-          php scripts/run-examples.php --wasm > examples.log || { cat examples.log; exit 1; }
 
   # linux (musl): the PHP of the official Alpine images. docker run, not `container:`, the actions do not run in an
   # Alpine container on arm64
@@ -116,12 +113,11 @@ jobs:
               && echo 'ffi.enable=1' > "$PHP_INI_DIR/conf.d/ffi.ini"
           DOCKERFILE
       # one container: the compiled module is in its temporary directory
-      - name: Install, tests and examples
+      - name: Install and tests
         run: |
-          docker run --rm -i -v "$PWD:/work" -w /work/css php-ffi sh -e <<'SCRIPT'
-          php ../css-wasm/bin/css-wasm-install < /dev/null
-          php ../css-wasm/test/run.php < /dev/null
-          php scripts/run-examples.php --wasm > examples.log < /dev/null || { cat examples.log; exit 1; }
+          docker run --rm -i -v "$PWD:/work" -w /work/css-wasm php-ffi sh -e <<'SCRIPT'
+          php bin/css-wasm-install < /dev/null
+          php test/run.php < /dev/null
           SCRIPT
 
   # a release that already exists is kept as it is

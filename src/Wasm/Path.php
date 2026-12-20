@@ -68,13 +68,16 @@ final class Path
         return $options;
     }
 
-    /** the sources of a source map of the module are read C:/path, when they are files */
-    public static function sourceMap(array $map, bool $windows = PHP_OS_FAMILY === 'Windows'): array
+    /**
+     * the sources of a source map: of the module, they are read C:/path when they are files. Given to the module
+     * ($toModule: an input source map), they are written /c/path
+     */
+    public static function sourceMap(array $map, bool $windows = PHP_OS_FAMILY === 'Windows', bool $toModule = false): array
     {
         if ($windows && isset($map['sources']) && is_array($map['sources'])) {
             foreach ($map['sources'] as $i => $source) {
                 if (is_string($source)) {
-                    $map['sources'][$i] = self::existing($source, self::fromModule($source, $windows));
+                    $map['sources'][$i] = $toModule ? self::toModule($source, $windows) : self::existing($source, self::fromModule($source, $windows));
                 }
             }
         }
@@ -82,31 +85,55 @@ final class Path
         return $map;
     }
 
-    /** the inline source map of css (sourceMappingURL=data:application/json;...;base64,...): its sources, see sourceMap() */
-    public static function inlineSourceMap(string $code, bool $windows = PHP_OS_FAMILY === 'Windows'): string
+    /** the json of a source map, see sourceMap(): the json is kept, only the paths of the sources are replaced */
+    public static function sourceMapJson(string $json, bool $windows = PHP_OS_FAMILY === 'Windows', bool $toModule = false): string
+    {
+        $map = $windows ? json_decode($json, true) : null;
+
+        if (!is_array($map) || !isset($map['sources']) || !is_array($map['sources'])) {
+            return $json;
+        }
+
+        $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
+
+        foreach (self::sourceMap($map, $windows, $toModule)['sources'] as $i => $source) {
+            if ($source !== $map['sources'][$i]) {
+                // the source as the json writes it: with or without escaped slashes
+                foreach ([$flags, JSON_UNESCAPED_UNICODE, 0] as $encoding) {
+                    $json = str_replace(json_encode($map['sources'][$i], $encoding), json_encode($source, $flags), $json);
+                }
+            }
+        }
+
+        return $json;
+    }
+
+    /**
+     * the inline source maps of css (sourceMappingURL=data:application/json;...;base64,...), see sourceMap(): of the
+     * rendered css, or of the css given to the module ($toModule)
+     */
+    public static function inlineSourceMap(string $code, bool $windows = PHP_OS_FAMILY === 'Windows', bool $toModule = false): string
     {
         if (!$windows || !str_contains($code, 'sourceMappingURL=data:application/json')) {
             return $code;
         }
 
-        return preg_replace_callback('#(sourceMappingURL=data:application/json[^,]*;base64,)([A-Za-z0-9+/=]+)#', function (array $match) use ($windows): string {
+        return preg_replace_callback('#(sourceMappingURL=data:application/json[^,]*;base64,)([A-Za-z0-9+/=]+)#', function (array $match) use ($windows, $toModule): string {
             $json = base64_decode($match[2], true);
-            $map = $json === false ? null : json_decode($json, true);
 
-            if (!is_array($map) || !isset($map['sources']) || !is_array($map['sources'])) {
-                return $match[0];
-            }
-
-            // the json of the module is kept: only the paths of the sources are replaced
-            foreach (self::sourceMap($map, $windows)['sources'] as $i => $source) {
-                if ($source !== $map['sources'][$i]) {
-                    $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
-                    $json = str_replace(json_encode($map['sources'][$i], $flags), json_encode($source, $flags), $json);
-                }
-            }
-
-            return $match[1] . base64_encode($json);
+            return $json === false ? $match[0] : $match[1] . base64_encode(self::sourceMapJson($json, $windows, $toModule));
         }, $code) ?? $code;
+    }
+
+    /**
+     * the absolute path of a url in a directory (resolve() of the module): windows, the drive is kept, C:/path when it is
+     * a file or a directory
+     */
+    public static function resolve(string $url, string $directory): string
+    {
+        $absolute = Runtime::get()->call('resolve', self::toModule($url), self::toModule($directory))['absolute'];
+
+        return self::existing($absolute, self::fromModule($absolute));
     }
 
     /** a converted path when it is a file or a directory, the path of the module otherwise */
