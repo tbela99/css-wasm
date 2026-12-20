@@ -1,0 +1,46 @@
+<?php
+// windows: the paths given to the module are written /c/path, the paths of the module are read C:/path (TBela\CSS\Wasm\Path)
+
+declare(strict_types=1);
+
+namespace TBela\CSS\Tests;
+
+use TBela\CSS\Wasm\Path;
+
+final class PathTest extends TestCase
+{
+    public function testAWindowsPathIsGivenToTheModuleWithoutItsDrive(): void
+    {
+        $this->assertSame('/c/Users/a/b.css', Path::toModule('C:\\Users\\a\\b.css', true));
+        $this->assertSame('/d/a/b.css', Path::toModule('d:/a/b.css', true));
+        $this->assertSame('/c/', Path::toModule('C:\\', true));
+        $this->assertSame('/c/', Path::toModule('C:', true));
+        // the other paths are kept
+        foreach (['/a/b.css', 'a/b.css', '../a.css', 'https://example.com/a.css', 'data:text/css,a', ''] as $path) {
+            $this->assertSame($path, Path::toModule($path, true));
+        }
+
+        // every path on another system
+        $this->assertSame('C:\\a.css', Path::toModule('C:\\a.css', false));
+    }
+
+    public function testAPathOfTheModuleIsReadWithItsDrive(): void
+    {
+        $this->assertSame('C:/Users/a/b.css', Path::fromModule('/c/Users/a/b.css', true));
+        $this->assertSame('D:/', Path::fromModule('/d', true));
+        $this->assertSame('D:/', Path::fromModule('/d/', true));
+        // the other paths are kept: a directory of the root with a longer name is not a drive
+        foreach (['/Users/a.css', 'a/b.css', '.', 'https://example.com/a.css', ''] as $path) {
+            $this->assertSame($path, Path::fromModule($path, true));
+        }
+
+        $this->assertSame('/c/a.css', Path::fromModule('/c/a.css', false));
+    }
+
+    public function testTheRoundTrip(): void
+    {
+        foreach (['C:/Users/runner/AppData/Local/Temp/css/a.css', 'D:/a/css-wasm/test/specs/files/a.css.map'] as $path) {
+            $this->assertSame($path, Path::fromModule(Path::toModule($path, true), true));
+        }
+    }
+}

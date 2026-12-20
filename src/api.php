@@ -9,6 +9,7 @@ declare(strict_types=1);
 namespace TBela\CSS;
 
 use TBela\CSS\Wasm\Api;
+use TBela\CSS\Wasm\Path;
 use TBela\CSS\Wasm\Runtime;
 use TBela\CSS\Wasm\Undefined;
 
@@ -99,7 +100,7 @@ function render(AstArena $arena, int|AstArenaNode $data, ?array $options = null,
     $runtime = Runtime::get();
     $options['cwd'] ??= getcwd();
 
-    return $runtime->result(RenderResult::class, Api::renderEntries($runtime->call('render', $arena, $data, $options, $mapping, false)));
+    return $runtime->result(RenderResult::class, Api::renderEntries($runtime->call('render', $arena, $data, Path::options($options), $mapping, false)));
 }
 
 /** Render a token */
@@ -184,7 +185,7 @@ function parseSyntax(string $syntax): array
 /** The directory of a path */
 function dirname(string $path): string
 {
-    return Runtime::get()->call('dirname', $path);
+    return Path::fromModule(Runtime::get()->call('dirname', Path::toModule($path)));
 }
 
 /**
@@ -196,7 +197,13 @@ function dirname(string $path): string
  */
 function resolve(string $url, string $currentDirectory, ?string $cwd = null): array
 {
-    return Runtime::get()->call('resolve', $url, $currentDirectory, $cwd ?? Undefined::value());
+    // windows: the paths are written /c/path for the module, and C:/path in the result
+    $result = Runtime::get()->call('resolve', Path::toModule($url), Path::toModule($currentDirectory), $cwd === null ? Undefined::value() : Path::toModule($cwd));
+    if (isset($result['absolute']) && is_string($result['absolute'])) {
+        $result['absolute'] = Path::fromModule($result['absolute']);
+    }
+
+    return $result;
 }
 
 /**
@@ -220,14 +227,14 @@ function load(string|array $url, ?string $currentDirectory = '.', bool|int|null 
             throw new CssException("could not load '$location'");
         }
     } else {
-        // the resolved path has no windows drive: the path as given is read when it is a file of another drive
+        // windows: resolve() keeps the drive (Path). The path as given is read when the resolved path is not a file
         $given = is_string($url) ? $url : (string) ($url['absolute'] ?? '');
         // a relative path is relative to the working directory
         $fromCwd = fn (string $path): string => $path === '' || preg_match('#^([a-zA-Z]:)?[/\\\\]#', $path) ? $path : $cwd . DIRECTORY_SEPARATOR . $path;
         $drive = null;
 
-        // windows: the drive of the url, of the directory of the url or of the working directory, in this order. a
-        // path from the root without a drive (/Users/...) is relative on windows: it is not on the drive of the cwd
+        // windows: a path from the root without a drive (/Users/...), from a custom loader or the css, is on the drive of
+        // the url, of the directory of the url or of the working directory, in this order
         foreach ([$given, $currentDirectory, $cwd] as $path) {
             if (preg_match('/^[a-zA-Z]:/', $path, $match)) {
                 $drive = $match[0];

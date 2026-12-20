@@ -513,6 +513,9 @@ C;
     /** an async call of the bindings (parse, transform): the PHP callbacks are synchronous, the task completes */
     public function run(string $method, mixed $input, array $options): mixed
     {
+        // windows: the paths of the options are written /c/path for the module
+        $options = Path::options($options);
+
         return $this->scope(function () use ($method, $input, $options): mixed {
             $task = $this->call($method, $input, $options);
 
