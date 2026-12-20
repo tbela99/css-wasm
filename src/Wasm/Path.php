@@ -68,6 +68,53 @@ final class Path
         return $options;
     }
 
+    /** the sources of a source map of the module are read C:/path, when they are files */
+    public static function sourceMap(array $map, bool $windows = PHP_OS_FAMILY === 'Windows'): array
+    {
+        if ($windows && isset($map['sources']) && is_array($map['sources'])) {
+            foreach ($map['sources'] as $i => $source) {
+                if (is_string($source)) {
+                    $map['sources'][$i] = self::existing($source, self::fromModule($source, $windows));
+                }
+            }
+        }
+
+        return $map;
+    }
+
+    /** the inline source map of css (sourceMappingURL=data:application/json;...;base64,...): its sources, see sourceMap() */
+    public static function inlineSourceMap(string $code, bool $windows = PHP_OS_FAMILY === 'Windows'): string
+    {
+        if (!$windows || !str_contains($code, 'sourceMappingURL=data:application/json')) {
+            return $code;
+        }
+
+        return preg_replace_callback('#(sourceMappingURL=data:application/json[^,]*;base64,)([A-Za-z0-9+/=]+)#', function (array $match) use ($windows): string {
+            $json = base64_decode($match[2], true);
+            $map = $json === false ? null : json_decode($json, true);
+
+            if (!is_array($map) || !isset($map['sources']) || !is_array($map['sources'])) {
+                return $match[0];
+            }
+
+            // the json of the module is kept: only the paths of the sources are replaced
+            foreach (self::sourceMap($map, $windows)['sources'] as $i => $source) {
+                if ($source !== $map['sources'][$i]) {
+                    $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
+                    $json = str_replace(json_encode($map['sources'][$i], $flags), json_encode($source, $flags), $json);
+                }
+            }
+
+            return $match[1] . base64_encode($json);
+        }, $code) ?? $code;
+    }
+
+    /** a converted path when it is a file or a directory, the path of the module otherwise */
+    private static function existing(string $path, string $converted): string
+    {
+        return $converted === $path || file_exists($converted) ? $converted : $path;
+    }
+
     /**
      * a path of the module for a loader. The module writes the paths relative to the working directory: a file of another
      * drive is ../../c/path, it is read C:/path. A path of the drive of the working directory is kept
@@ -79,7 +126,8 @@ final class Path
             return self::fromModule($path, $windows);
         }
 
-        $resolved = self::join($cwd, $path);
+        // the path of the module, normalized by the module (resolve())
+        $resolved = Runtime::get()->call('resolve', $path, $cwd)['absolute'];
 
         return self::drive($resolved) === self::drive($cwd) ? $path : self::fromModule($resolved, $windows);
     }
@@ -90,37 +138,13 @@ final class Path
         return preg_match('#^/([a-zA-Z])(?:/|$)#', $path, $match) ? strtolower($match[1]) : null;
     }
 
-    /** a relative path in a directory: the . and .. segments are resolved */
-    private static function join(string $directory, string $path): string
-    {
-        $segments = [];
-
-        foreach (explode('/', str_replace('\\', '/', "$directory/$path")) as $segment) {
-            if ($segment === '' || $segment === '.') {
-                continue;
-            }
-
-            if ($segment === '..') {
-                array_pop($segments);
-            } else {
-                $segments[] = $segment;
-            }
-        }
-
-        return '/' . implode('/', $segments);
-    }
-
     /**
      * a loader called by the module: its url (a path, or ['absolute' => ..., 'relative' => ...]) and its directory. A path
      * is read C:/path when it is a file or a directory: /x/a.css can be a directory of the root, not the drive X:
      */
     private static function loader(callable $load, ?string $cwd): Closure
     {
-        $read = static function (string $path) use ($cwd): string {
-            $converted = self::fromModuleCwd($path, $cwd);
-
-            return $converted === $path || file_exists($converted) ? $converted : $path;
-        };
+        $read = static fn (string $path): string => self::existing($path, self::fromModuleCwd($path, $cwd));
 
         return static function (mixed $url, mixed ...$args) use ($load, $read): mixed {
             if (is_string($url)) {

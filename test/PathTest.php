@@ -52,6 +52,42 @@ final class PathTest extends TestCase
         $this->assertSame('../../../c/a.css', Path::fromModuleCwd('../../../c/a.css', $cwd, false));
     }
 
+    public function testTheSourcesOfASourceMapAreReadWithTheirDrive(): void
+    {
+        // a directory named X: stands for the drive X: (a path relative to the working directory): not on windows
+        if (PHP_OS_FAMILY === 'Windows') {
+            self::markTestSkipped('the drives are tested by the source map specs on windows');
+        }
+
+        $cwd = getcwd();
+        $directory = sys_get_temp_dir() . '/css-wasm-path-' . bin2hex(random_bytes(6));
+        mkdir("$directory/X:", recursive: true);
+        file_put_contents("$directory/X:/a.css", '.a{color:red}');
+        chdir($directory);
+
+        try {
+            // a file of the drive, a directory of the root that is not a drive, an inline source
+            $map = ['version' => 3, 'sources' => ['/x/a.css', '/y/b.css', null], 'mappings' => 'AAAA'];
+            $this->assertSame(['X:/a.css', '/y/b.css', null], Path::sourceMap($map, true)['sources']);
+            $this->assertSame($map, Path::sourceMap($map, false));
+
+            // the inline source map of the css: only the paths of its json are replaced
+            $json = json_encode($map, JSON_UNESCAPED_SLASHES);
+            $code = ".a{color:red}\n/*# sourceMappingURL=data:application/json;charset=utf-8;base64," . base64_encode($json) . ' */';
+            $this->assertSame(
+                ".a{color:red}\n/*# sourceMappingURL=data:application/json;charset=utf-8;base64," . base64_encode(str_replace('"/x/a.css"', '"X:/a.css"', $json)) . ' */',
+                Path::inlineSourceMap($code, true)
+            );
+            $this->assertSame($code, Path::inlineSourceMap($code, false));
+            $this->assertSame('.a{color:red}', Path::inlineSourceMap('.a{color:red}', true));
+        } finally {
+            chdir($cwd);
+            unlink("$directory/X:/a.css");
+            rmdir("$directory/X:");
+            rmdir($directory);
+        }
+    }
+
     public function testTheRoundTrip(): void
     {
         foreach (['C:/Users/runner/AppData/Local/Temp/css/a.css', 'D:/a/css-wasm/test/specs/files/a.css.map'] as $path) {

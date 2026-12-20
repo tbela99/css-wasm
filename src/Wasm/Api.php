@@ -209,10 +209,11 @@ final class Api
     public static function renderEntries(array $render, ?array $errors = null): array
     {
         return [
-            'code' => $render['write'] ?? '',
+            // windows: the paths of the sources are read C:/path
+            'code' => Path::inlineSourceMap($render['write'] ?? ''),
             'errors' => $errors ?? $render['errors'] ?? null,
             'stats' => $render['stats'] ?? null,
-            'map' => isset($render['map']) ? new SourceMap($render['map']) : null,
+            'map' => isset($render['map']) ? new SourceMap(is_array($render['map']) ? Path::sourceMap($render['map']) : $render['map']) : null,
         ];
     }
 }

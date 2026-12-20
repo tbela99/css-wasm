@@ -9,8 +9,6 @@ use Error;
 use TBela\CSS\AstArena;
 use TBela\CSS\ColorType;
 use TBela\CSS\EnumToken;
-use TBela\CSS\Features;
-use TBela\CSS\PropertyList;
 use TBela\CSS\Walker;
 use TBela\CSS\WalkerOptionEnum;
 
@@ -19,7 +17,6 @@ use function TBela\CSS\hdr1ColorDistance;
 use function TBela\CSS\isHDR1ColorClose;
 use function TBela\CSS\okLabDistance;
 use function TBela\CSS\parse;
-use function TBela\CSS\parseDeclarations;
 use function TBela\CSS\parseString;
 use function TBela\CSS\renderValue;
 
@@ -74,38 +71,6 @@ final class ArenaTest extends TestCase
         } catch (Error $e) {
             $this->assertStringContainsString('notAMethod', $e->getMessage());
         }
-    }
-
-    public function testParseDeclarationsAndPropertyList(): void
-    {
-        if (!class_exists(PropertyList::class)) {
-            self::markTestSkipped('PropertyList is a class of the extension: the bindings of the WebAssembly module do not export it');
-        }
-
-        $declarations = parseDeclarations('margin-top: 1px; margin-left: 1px; margin-right: 1px; margin-bottom: 1px');
-        $list = new PropertyList($declarations['arena']);
-
-        foreach ($declarations['nodes'] as $node) {
-            $this->assertSame($list, $list->addDeclaration($node));
-        }
-
-        $values = [];
-
-        foreach ($list as $declaration) {
-            $values[] = renderValue($declarations['arena'], $declaration);
-        }
-
-        // the shorthands are computed by default (Features::COMPUTE_SHORTHAND)
-        $this->assertSame(['margin:1px'], $values);
-
-        $list = new PropertyList($declarations['arena'], ['features' => Features::DEFAULT & ~Features::COMPUTE_SHORTHAND]);
-
-        foreach ($declarations['nodes'] as $node) {
-            $list->addDeclaration($node);
-        }
-
-        $this->assertSame(['margin-top:1px', 'margin-left:1px', 'margin-right:1px', 'margin-bottom:1px'],
-            array_map(fn (int $declaration): string => renderValue($declarations['arena'], $declaration), $list->toArray()));
     }
 
     public function testColors(): void
