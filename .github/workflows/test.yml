@@ -1,4 +1,5 @@
-# The tests of the extension (tbela99/css, next to this repository) and the examples of its guides, run by the package,
+# The tests of the extension (test/, copied from tbela99/css) and the examples of its guides (tbela99/css, next to this
+# repository), run by the package,
 # with every supported PHP version: linux (glibc, musl) and windows on x86_64 and arm64, macOS on arm64.
 # Once they pass on master, the version of the package (Runtime::MODULE_VERSION) is released, when it has no release: the
 # tag v<version>, and the GitHub release described by the section of the version in CHANGELOG.md.
@@ -78,13 +79,12 @@ jobs:
       - name: Install
         run: php css-wasm/bin/css-wasm-install
       - name: Tests
-        working-directory: css
-        run: CSS_PARSER_WASM=1 php src/tests/run.php
+        working-directory: css-wasm
+        run: php test/run.php
       - name: Examples
         working-directory: css
         run: |
           php scripts/run-examples.php --wasm > examples.log || { cat examples.log; exit 1; }
-          php ../css-wasm/examples/example.php
 
   # linux (musl): the PHP of the official Alpine images. docker run, not `container:`, the actions do not run in an
   # Alpine container on arm64
@@ -120,9 +120,8 @@ jobs:
         run: |
           docker run --rm -i -v "$PWD:/work" -w /work/css php-ffi sh -e <<'SCRIPT'
           php ../css-wasm/bin/css-wasm-install < /dev/null
-          CSS_PARSER_WASM=1 php src/tests/run.php < /dev/null
+          php ../css-wasm/test/run.php < /dev/null
           php scripts/run-examples.php --wasm > examples.log < /dev/null || { cat examples.log; exit 1; }
-          php ../css-wasm/examples/example.php
           SCRIPT
 
   # a release that already exists is kept as it is

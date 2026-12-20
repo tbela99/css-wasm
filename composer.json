@@ -52,5 +52,22 @@
       "/lib/",
       "/scripts/"
     ]
+  },
+  "scripts": {
+    "install-wasm": "@php bin/css-wasm-install",
+    "test": "@php test/run.php",
+    "test:examples": "@php test/run.php ExamplesTest",
+    "test:guides": "@php ../css/scripts/run-examples.php --wasm",
+    "test:all": [
+      "@test",
+      "@test:guides"
+    ]
+  },
+  "scripts-descriptions": {
+    "install-wasm": "Download the module and wasmtime, and compile the module",
+    "test": "Run the tests of the extension with the package, and the examples: composer test -- [--part=i/n] [filter]",
+    "test:examples": "Run examples/example.php (ExamplesTest)",
+    "test:guides": "Run the examples of the guides of tbela99/css, checked out in ../css",
+    "test:all": "Run the tests and the examples of the guides"
   }
 }
