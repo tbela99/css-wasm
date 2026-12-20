@@ -1,0 +1,56 @@
+{
+  "name": "tbela/css-wasm",
+  "description": "CSS parser, validator, minifier and renderer: the API of the css_parser extension (tbela99/css), run by the WebAssembly module of rust-css-parser in wasmtime, through FFI",
+  "type": "library",
+  "keywords": [
+    "CSS",
+    "parser",
+    "minifier",
+    "validator",
+    "css-modules",
+    "sourcemap",
+    "WebAssembly",
+    "wasm",
+    "FFI"
+  ],
+  "homepage": "https://tbela99.github.io/css/wasm.html",
+  "license": "MIT",
+  "authors": [
+    {
+      "name": "Thierry Bela",
+      "homepage": "https://tbela.net",
+      "role": "Developer"
+    }
+  ],
+  "support": {
+    "issues": "https://github.com/tbela99/css-wasm/issues",
+    "source": "https://github.com/tbela99/css-wasm",
+    "docs": "https://tbela99.github.io/css/wasm.html"
+  },
+  "require": {
+    "php": ">=8.1",
+    "ext-ffi": "*"
+  },
+  "suggest": {
+    "ext-posix": "checks that the directory of the compiled module is private to the user"
+  },
+  "autoload": {
+    "psr-4": {
+      "TBela\\CSS\\": "src/"
+    },
+    "files": [
+      "src/enums.php",
+      "src/api.php"
+    ]
+  },
+  "bin": [
+    "bin/css-wasm-install"
+  ],
+  "archive": {
+    "exclude": [
+      "/dist/",
+      "/lib/",
+      "/scripts/"
+    ]
+  }
+}
