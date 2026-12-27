@@ -1,8 +1,7 @@
 # The tests of the extension (test/, copied from tbela99/css) and the examples of its guides (tbela99/css, next to this
 # repository), run by the package,
 # with every supported PHP version: linux (glibc, musl) and windows on x86_64 and arm64, macOS on arm64.
-# Once they pass on master, the version of the package (Runtime::MODULE_VERSION) is released, when it has no release: the
-# tag v<version>, and the GitHub release described by the section of the version in CHANGELOG.md.
+# Once they pass on a push to master, release.yml releases the version of the package.
 name: test
 
 on:
@@ -119,57 +118,3 @@ jobs:
           php bin/css-wasm-install < /dev/null
           php test/run.php < /dev/null
           SCRIPT
-
-  # a release that already exists is kept as it is
-  release:
-    needs: [test, musl]
-    if: github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write  # the release and its tag
-    env:
-      GH_TOKEN: ${{ github.token }}
-      # repository secrets: Settings > Secrets and variables > Actions. The token is the "Main API Token" of
-      # https://packagist.org/profile/
-      PACKAGIST_USERNAME: ${{ secrets.PACKAGIST_USERNAME }}
-      PACKAGIST_TOKEN: ${{ secrets.PACKAGIST_TOKEN }}
-    steps:
-      - uses: actions/checkout@v7
-      - name: Create the release
-        run: |
-          version=$(php scripts/release-notes.php --version)
-          if gh release view "v$version" > /dev/null 2>&1; then
-            echo "the release v$version already exists"
-            exit 0
-          fi
-          # the section of the version in CHANGELOG.md, then the installation and the changes of the parser
-          php scripts/release-notes.php > "$RUNNER_TEMP/notes.md"
-          printf '\n%s\n\n%s\n' "Install: \`composer require tbela/css-wasm\`, then \`vendor/bin/css-wasm-install\`" \
-            "Parser changes: https://github.com/tbela99/css-parser/releases/tag/v$version" >> "$RUNNER_TEMP/notes.md"
-          gh release create "v$version" --target "$GITHUB_SHA" --title "v$version" --notes-file "$RUNNER_TEMP/notes.md"
-      # Packagist reads the tags of the repository: the package is updated, or submitted when Packagist does not have it
-      # (https://packagist.org/apidoc: create-package needs the main API token). Without the secrets, a warning
-      - name: Update Packagist
-        run: |
-          if [ -z "$PACKAGIST_USERNAME" ] || [ -z "$PACKAGIST_TOKEN" ]; then
-            echo "::warning::Packagist is not updated: the secrets PACKAGIST_USERNAME and PACKAGIST_TOKEN are not set"
-            exit 0
-          fi
-          post() {
-            curl -sS --retry 3 -X POST -H 'Content-Type: application/json' \
-              -H "Authorization: Bearer $PACKAGIST_USERNAME:$PACKAGIST_TOKEN" \
-              "https://packagist.org/api/$1" -d "{\"repository\":\"https://github.com/$GITHUB_REPOSITORY\"}" || true
-          }
-          success() { jq -e '.status == "success"' <<< "$1" > /dev/null 2>&1; }
-          response=$(post update-package)
-          if success "$response"; then
-            echo "Packagist: updated"
-            exit 0
-          fi
-          echo "Packagist: update-package: $response"
-          response=$(post create-package)
-          if ! success "$response"; then
-            echo "::error::Packagist: create-package: $response"
-            exit 1
-          fi
-          echo "Packagist: submitted"
