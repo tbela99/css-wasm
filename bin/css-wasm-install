@@ -3,7 +3,8 @@
 /**
  * Install the module (dist/css_parser.wasm, from the npm package @tbela99/rust-css-parser-wasm, checked against the
  * checksum of the npm registry) and wasmtime (lib/libwasmtime.*, the C API of the *-c-api archive of its GitHub release)
- * in the package, then compile the module in the cache directory of the user.
+ * in the package, then compile the module in the cache directory of the user. A module of another version than the one
+ * of the package (an update of the package) is replaced: its version is in dist/css_parser.wasm.version.
  *
  *     vendor/bin/css-wasm-install [--force] [--no-module] [--no-wasmtime] [--no-compile]
  *
@@ -74,8 +75,10 @@ register_shutdown_function(function () use (&$directories): void {
 try {
     // ---- the module
     $module = "$root/dist/css_parser.wasm";
+    // the version of the module that is installed: an update of the package replaces it
+    $installed = @file_get_contents("$module.version");
 
-    if (!isset($options['no-module']) && ($force || !is_file($module))) {
+    if (!isset($options['no-module']) && ($force || !is_file($module) || $installed !== Runtime::MODULE_VERSION)) {
         $version = Runtime::MODULE_VERSION;
         $metadata = json_decode($download("https://registry.npmjs.org/@tbela99/rust-css-parser-wasm/$version"), true, 512, JSON_THROW_ON_ERROR);
         $tarball = $download($metadata['dist']['tarball']);
@@ -91,6 +94,7 @@ try {
 
         @mkdir("$root/dist", 0755, true);
         copy("$directory/package/dist/css_parser.wasm", $module);
+        file_put_contents("$module.version", $version);
         fwrite(STDOUT, "module: @tbela99/rust-css-parser-wasm $version -> $module\n");
     }
 

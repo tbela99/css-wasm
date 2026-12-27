@@ -38,7 +38,7 @@ use WeakReference;
 final class Runtime
 {
     /** the version of the module (@tbela99/rust-css-parser-wasm): the version of the extension */
-    public const MODULE_VERSION = '2.6.0';
+    public const MODULE_VERSION = '2.7.0';
 
     /** the version of wasmtime: the structures below are the ones of this version */
     public const WASMTIME_VERSION = '48.0.11';
@@ -75,6 +75,7 @@ wasmtime_error_t *wasmtime_linker_instantiate(const wasmtime_linker_t *linker, w
 bool wasmtime_instance_export_get(wasmtime_context_t *store, const wasmtime_instance_t *instance, const char *name, size_t name_len, wasmtime_extern_t *item);
 wasmtime_error_t *wasmtime_func_call(wasmtime_context_t *store, const wasmtime_func_t *func, const wasmtime_val_t *args, size_t nargs, wasmtime_val_t *results, size_t nresults, wasm_trap_t **trap);
 uint8_t *wasmtime_memory_data(const wasmtime_context_t *store, const wasmtime_memory_t *memory);
+size_t wasmtime_memory_data_size(const wasmtime_context_t *store, const wasmtime_memory_t *memory);
 wasm_valtype_t *wasm_valtype_new(uint8_t kind);
 void wasm_valtype_vec_new(wasm_valtype_vec_t *out, size_t size, wasm_valtype_t *const data[]);
 void wasm_valtype_vec_new_empty(wasm_valtype_vec_t *out);
@@ -111,8 +112,15 @@ C;
     private static array $settings = [];
 
     private FFI $ffi;
-    /** the store, or the caller of a callback while it runs */
-    private CData $context;
+    /** the store, or the context of the caller of a callback while it runs: null until the callback calls the module */
+    private ?CData $context;
+    /** the caller of the callback that runs, its context is read when the callback calls the module (context()) */
+    private ?CData $caller = null;
+    /**
+     * @var array<int, AstArena> the arenas given to the callbacks during a call, by handle: one object for the callbacks of
+     * the call (the visitors of a parse), released when the call ends
+     */
+    private array $callArenas = [];
     private CData $memory;
     /** @var array<string, CData> the functions exported by the module (their address) */
     private array $exports = [];
@@ -123,6 +131,8 @@ C;
     private CData $params;
     private CData $results;
     private CData $trap;
+    /** a trap is read: the module is not called again for its message */
+    private bool $trapping = false;
     private CData $trapAddress;
     /** the arguments and the result as a list of integers and of floats: the values of a wasmtime_val_t */
     private CData $paramInts;
@@ -335,14 +345,19 @@ C;
             return null;
         });
         $this->define($linker, 'css_host', [self::I32], [self::I32], function ($env, $caller, $args, $nargs, $results) {
-            // a callback calls the module again (the arena methods, ...) through the context of the caller
+            // a callback calls the module again (the arena methods, ...) through the context of the caller, read when it
+            // is needed. the module may have grown the arena since the last callback: the columns are checked again
             $context = $this->context;
-            $this->context = $this->ffi->wasmtime_caller_context($caller);
+            $previous = $this->caller;
+            $this->context = null;
+            $this->caller = $caller;
+            $this->epoch++;
 
             try {
                 $length = $this->host($args[0]->of->i32 & 0xFFFFFFFF);
             } finally {
                 $this->context = $context;
+                $this->caller = $previous;
             }
 
             $results[0]->kind = self::I32;
@@ -354,12 +369,16 @@ C;
         $this->define($linker, 'css_host_direct', [self::I32, self::I32, self::I32, self::I32], [self::F64], function ($env, $caller, $args, $nargs, $results) {
             $values = $this->ffi->cast('int32_t *', $args);
             $context = $this->context;
-            $this->context = $this->ffi->wasmtime_caller_context($caller);
+            $previous = $this->caller;
+            $this->context = null;
+            $this->caller = $caller;
+            $this->epoch++;
 
             try {
                 $result = $this->hostDirect($values[2] & 0xFFFFFFFF, $values[10] & 0xFFFFFFFF, $values[18] & 0xFFFFFFFF, $values[26] & 0xFFFFFFFF);
             } finally {
                 $this->context = $context;
+                $this->caller = $previous;
             }
 
             $results[0]->kind = self::F64;
@@ -400,6 +419,21 @@ C;
                 $this->exports[$name] = FFI::addr($function);
             }
         }
+
+        // the messages of the panics (css_panic_ptr()): the module stops in the middle of a call, the message of the trap
+        // tells why
+        foreach (['css_init', 'css_panic_ptr', 'css_panic_len'] as $name) {
+            if ($ffi->wasmtime_instance_export_get($this->context, FFI::addr($instance), $name, strlen($name), FFI::addr($item))) {
+                $function = $ffi->new('wasmtime_func_t');
+                FFI::memcpy($function, $item->of->func, FFI::sizeof($function));
+                $this->imports[] = $function;
+                $this->exports[$name] = FFI::addr($function);
+            }
+        }
+
+        if (isset($this->exports['css_init'])) {
+            $this->invoke('css_init');
+        }
     }
 
     // ---- calls ------------------------------------------------------------------------------------------------------
@@ -428,6 +462,8 @@ C;
             $exception = $this->exception;
             $this->exception = null;
             $this->releaseCallbacks();
+            // the arenas of the callbacks that nothing else holds are released
+            $this->callArenas = [];
             $this->releaseHandles();
         }
 
@@ -469,7 +505,7 @@ C;
         $this->depth++;
 
         try {
-            $error = $this->ffi->wasmtime_func_call($this->context, $this->exports['css_direct'], $params, 4, $this->results, 1, $this->trapAddress);
+            $error = $this->ffi->wasmtime_func_call($this->context ?? $this->callerContext(), $this->exports['css_direct'], $params, 4, $this->results, 1, $this->trapAddress);
             $this->check($error, $this->trap);
             $number = $this->resultFloats[1];
             $result = match (true) {
@@ -481,8 +517,9 @@ C;
             $this->depth--;
         }
 
-        if ($this->depth === 0 && ($this->releasedArenas !== [] || $this->exception !== null)) {
+        if ($this->depth === 0 && ($this->releasedArenas !== [] || $this->exception !== null || $this->callArenas !== [])) {
             $this->exception = null;
+            $this->callArenas = [];
             $this->releaseHandles();
         }
 
@@ -599,6 +636,11 @@ C;
             $this->adopted = null;
             $this->handles[$arena] = $handle;
             $this->arenas[$handle] = WeakReference::create($arena);
+
+            // the callbacks of the call get the same object
+            if ($this->depth > 0) {
+                $this->callArenas[$handle] = $arena;
+            }
         }
 
         return $arena;
@@ -680,6 +722,40 @@ C;
         return $this->epoch;
     }
 
+    /** the epoch by reference: the arenas and the walkers compare it with the one of their columns without a call */
+    public function &epochReference(): int
+    {
+        return $this->epoch;
+    }
+
+    /** the address of the memory of the module: the columns move when it changes */
+    public function memoryBase(): CData
+    {
+        return $this->data();
+    }
+
+    /**
+     * the first columns of an arena, for its column methods: their cells, the number of cells (the shortest column), the
+     * generation counter of the arena and its value. They are valid while the memory and the generation do not change
+     *
+     * @return array{int, CData, int, list<CData>}
+     */
+    public function cells(AstArena $arena, int $count): array
+    {
+        $handle = $this->handle($arena);
+        $cells = [];
+        $length = PHP_INT_MAX;
+
+        for ($column = 0; $column < $count; $column++) {
+            [$cells[], $columnLength] = $this->view($handle, $column);
+            $length = min($length, $columnLength);
+        }
+
+        $generation = $this->views[$handle]['generation'];
+
+        return [$length === PHP_INT_MAX ? 0 : $length, $generation, $generation[0], $cells];
+    }
+
     /**
      * the cells of columns of an arena, for the walkers: they are valid while epoch() does not change
      *
@@ -757,15 +833,28 @@ C;
     {
         try {
             $callback = $this->callbacks[$id] ?? throw new RuntimeException("unknown callback $id");
-            $args = $b === 0 ? [$a] : [$a, $b];
-            $result = $handle === 0 ? $callback(...$args) : $callback($this->arena($handle), ...$args);
 
-            return match (true) {
-                $result === null => 1,
-                is_int($result) && $result >= 0 && $result < self::MAX_INTEGER => $result + 4,
-                is_bool($result) => $result ? 3 : 2,
-                default => -$this->respond($result),
-            };
+            if ($handle === 0) {
+                $result = $b === 0 ? $callback($a) : $callback($a, $b);
+            } else {
+                // the object of the arena, without a call when it is known
+                $arena = ($this->arenas[$handle] ?? null)?->get() ?? $this->arena($handle);
+                $result = $b === 0 ? $callback($arena, $a) : $callback($arena, $a, $b);
+            }
+
+            if ($result === null) {
+                return 1;
+            }
+
+            if (is_int($result) && $result >= 0 && $result < self::MAX_INTEGER) {
+                return $result + 4;
+            }
+
+            if (is_bool($result)) {
+                return $result ? 3 : 2;
+            }
+
+            return -$this->respond($result);
         } catch (Throwable $error) {
             return -$this->respondError($error);
         }
@@ -1010,18 +1099,24 @@ C;
             $values[8 * $count++ + 2] = $arg;
         }
 
-        $nresults = $name === 'css_output_free' ? 0 : 1;
+        $nresults = $name === 'css_output_free' || $name === 'css_init' ? 0 : 1;
         $this->epoch++;
-        $this->check($this->ffi->wasmtime_func_call($this->context, $this->exports[$name], $params, $count, $this->results, $nresults, $this->trapAddress), $this->trap);
+        $this->check($this->ffi->wasmtime_func_call($this->context ?? $this->callerContext(), $this->exports[$name], $params, $count, $this->results, $nresults, $this->trapAddress), $this->trap);
 
         // the pointers and the lengths are unsigned
         return $nresults === 0 ? null : $this->resultInts[2] & 0xFFFFFFFF;
     }
 
     /** the address of the memory of the module */
+    /** the context of the caller of the callback that runs: read when the callback calls the module */
+    private function callerContext(): CData
+    {
+        return $this->context = $this->ffi->wasmtime_caller_context($this->caller);
+    }
+
     private function data(): CData
     {
-        return $this->ffi->wasmtime_memory_data($this->context, FFI::addr($this->memory));
+        return $this->ffi->wasmtime_memory_data($this->context ?? $this->callerContext(), FFI::addr($this->memory));
     }
 
     private function define(CData $linker, string $name, array $params, array $results, Closure $callback): void
@@ -1074,6 +1169,43 @@ C;
         $text = FFI::string($message->data, $message->size);
         $this->ffi->wasm_byte_vec_delete(FFI::addr($message));
 
-        throw new RuntimeException("css-wasm: $text");
+        throw new RuntimeException('css-wasm: ' . ($error === null ? $this->trapMessage($text) : $text));
+    }
+
+    /**
+     * the message of a trap: the memory is full (the linear memory is limited to 4 GB), or the message of the panic that
+     * stopped the module, the message of wasmtime otherwise
+     */
+    private function trapMessage(string $text): string
+    {
+        // the memory from which a trap is reported as a lack of memory
+        $full = 3.5 * 2 ** 30;
+
+        if (!isset($this->memory) || $this->trapping) {
+            return $text;
+        }
+
+        $this->trapping = true;
+
+        try {
+            $context = $this->context ?? $this->callerContext();
+
+            if ($this->ffi->wasmtime_memory_data_size($context, FFI::addr($this->memory)) >= $full) {
+                return 'the WebAssembly memory is full: release the arenas that are no longer used (unset() the results)';
+            }
+
+            if (!isset($this->exports['css_panic_ptr'], $this->exports['css_panic_len'])) {
+                return $text;
+            }
+
+            $length = $this->invoke('css_panic_len');
+            $panic = $length === 0 ? '' : FFI::string($this->data() + $this->invoke('css_panic_ptr'), $length);
+
+            return 'internal error: ' . ($panic === '' ? $text : $panic);
+        } catch (\Throwable) {
+            return $text;
+        } finally {
+            $this->trapping = false;
+        }
     }
 }

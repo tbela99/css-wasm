@@ -17,7 +17,11 @@ final class ExamplesTest extends TestCase
 
         $this->assertSame(0, $status, $output);
         $this->assertStringStartsWith('the WebAssembly module', $output);
-        $this->assertStringContainsString('red in oklch: oklch(.627955 .257683 29.23388)', $output);
-        $this->assertStringContainsString('distance between red and orangered in the okLab space: 0.0503', $output);
+        $this->assertStringContainsString('url(https://cdn.example.com/img/hero.jpg)', $output);
+        $this->assertStringContainsString(".card .title {\n font-weight: 700\n}", $output);
+        $this->assertStringContainsString(".a{color:red;margin:1px 2px}\nline 3, column ", $output);
+        $this->assertStringContainsString('<button class="button-primary_', $output);
+        $this->assertStringContainsString('--brand: oklch(.440272 .160296 303.372988)', $output);
+        $this->assertStringContainsString(':root{--brand:#639;--accent:#ff4500;--space:16px}', $output);
     }
 }

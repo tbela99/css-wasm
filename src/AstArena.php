@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TBela\CSS;
 
 use Error;
+use FFI\CData;
 use TBela\CSS\Wasm\Api;
 use TBela\CSS\Wasm\Runtime;
 use TBela\CSS\Wasm\Walk;
@@ -26,7 +27,7 @@ final class AstArena
     private const METHODS = [
         // Arena
         'allocate', 'recycle', 'internString', 'stringId', 'stringLength', 'stringCodeAt', 'stringIndexOf', 'stringEquals',
-        'stringEqualsIgnoreCase', 'stringStartsWith', 'lowerStringId', 'stringFlag', 'stringText', 'releaseSourceCodes', 'getName',
+        'stringEqualsIgnoreCase', 'stringStartsWith', 'lowerStringId', 'normalizeNameId', 'atRuleNameId', 'stringFlag', 'stringText', 'releaseSourceCodes', 'getName',
         'getValue', 'getUnit', 'getStringCount', 'setFirstChild', 'setLastChild', 'setNextSibling', 'setPreviousSibling',
         'setFirstToken', 'getChildAt', 'getTokenAt', 'setChildAt', 'fieldList', 'hasField', 'field', 'fieldTokens', 'setField',
         'appendField', 'setLeft', 'getLeft', 'setRight', 'getRight', 'setOp', 'getOp', 'setOp2', 'getOp2', 'setSpan', 'copySpan',
@@ -56,6 +57,41 @@ final class AstArena
      * @var array{int, array}|null
      */
     private ?array $appender = null;
+
+    // ---- the columns in the memory of the module, read and written directly by the column methods and the walkers.
+    // they are valid while the epoch of the runtime does not change, and are checked again when it changes (sync())
+
+    /** the epoch of the runtime, by reference, and the epoch of the columns */
+    private int $epoch = 0;
+    private int $seen = -1;
+    private bool $bound = false;
+    /** the number of cells of the columns */
+    private int $length = 0;
+    /** the memory of the module, the generation of the arena and its value: the columns move when they change */
+    private ?CData $base = null;
+    private ?CData $generation = null;
+    private int $generationValue = -1;
+    private CData $typeCells;
+    private CData $parentCells;
+    private CData $nextCells;
+    private CData $previousCells;
+    private CData $firstTokenCells;
+    private CData $lastTokenCells;
+    private CData $firstChildCells;
+    private CData $lastChildCells;
+    private CData $nameCells;
+    private CData $valueCells;
+    private CData $numberCells;
+    private CData $unitCells;
+    private CData $flagCells;
+    private CData $colorCells;
+    /**
+     * @var array<int, string> the strings of the arena by string id, read once from the module. The ids change when the
+     * strings are renumbered: compact(), trim(), compactStrings()
+     */
+    private array $strings = [];
+    /** @var list<CData> the columns of the walkers: dataTypes, nextSibling, previousSibling, firstToken, lastToken, firstChild, lastChild, flags */
+    private array $walkerCells = [];
 
     /**
      * @param int $size the initial capacity (nodes)
@@ -107,6 +143,8 @@ final class AstArena
      */
     public function compact(?array &$errors = null): array
     {
+        $this->strings = [];
+
         return self::remapErrors(Runtime::get()->call('a.compact', $this), $errors);
     }
 
@@ -118,6 +156,8 @@ final class AstArena
      */
     public function trim(?array &$errors = null): array
     {
+        $this->strings = [];
+
         return self::remapErrors(Runtime::get()->call('a.trim', $this), $errors);
     }
 
@@ -156,41 +196,81 @@ final class AstArena
         return Walk::values($this, $tokens, $filter, (bool) $reverse);
     }
 
-    // -- columns
+    // -- columns: the cells are read and written directly. an id out of the columns reads 0 and writes nothing
 
     public function getType(int $id): int
     {
-        return $this->cell(0, $id);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $id >= 0 && $id < $this->length ? $this->typeCells[$id] : 0;
     }
 
     public function typeOf(?int $id): ?int
     {
-        return $id === null ? null : $this->cell(0, $id);
+        if ($id === null) {
+            return null;
+        }
+
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $id >= 0 && $id < $this->length ? $this->typeCells[$id] : 0;
     }
 
     public function setType(int $id, int $typ): void
     {
-        $this->cell(0, $id, $typ);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        if ($id >= 0 && $id < $this->length) {
+            $this->typeCells[$id] = $typ;
+        }
     }
 
     public function setName(int $id, int $nameId): void
     {
-        $this->cell(8, $id, $nameId);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        if ($id >= 0 && $id < $this->length) {
+            $this->nameCells[$id] = $nameId;
+        }
     }
 
     public function setValue(int $id, int $valueId): void
     {
-        $this->cell(9, $id, $valueId);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        if ($id >= 0 && $id < $this->length) {
+            $this->valueCells[$id] = $valueId;
+        }
     }
 
     public function setNumericValue(int $id, float $value): void
     {
-        $this->cell(10, $id, $value);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        if ($id >= 0 && $id < $this->length) {
+            $this->numberCells[$id] = $value;
+        }
     }
 
     public function getNumericValue(int $id): int|float
     {
-        $value = (float) $this->cell(10, $id);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        $value = $id >= 0 && $id < $this->length ? $this->numberCells[$id] : 0.0;
 
         // an integral number is an int, like the other numbers of the module
         return floor($value) === $value && abs($value) < 9007199254740992 && !($value === 0.0 && fdiv(1, $value) < 0) ? (int) $value : $value;
@@ -198,72 +278,244 @@ final class AstArena
 
     public function setUnit(int $id, int $unit): void
     {
-        $this->cell(11, $id, $unit);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        if ($id >= 0 && $id < $this->length) {
+            $this->unitCells[$id] = $unit;
+        }
     }
 
     public function setParent(int $id, int $parentId): void
     {
-        $this->cell(1, $id, $parentId);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        if ($id >= 0 && $id < $this->length) {
+            $this->parentCells[$id] = $parentId;
+        }
     }
 
     public function getParent(int $id): int
     {
-        return $this->cell(1, $id);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $id >= 0 && $id < $this->length ? $this->parentCells[$id] : 0;
     }
 
     public function getFirstChild(int $id): int
     {
-        return $this->cell(6, $id);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $id >= 0 && $id < $this->length ? $this->firstChildCells[$id] : 0;
     }
 
     public function getLastChild(int $id): int
     {
-        return $this->cell(7, $id);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $id >= 0 && $id < $this->length ? $this->lastChildCells[$id] : 0;
     }
 
     public function getNextSibling(int $id): int
     {
-        return $this->cell(2, $id);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $id >= 0 && $id < $this->length ? $this->nextCells[$id] : 0;
     }
 
     public function getPreviousSibling(int $id): int
     {
-        return $this->cell(3, $id);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $id >= 0 && $id < $this->length ? $this->previousCells[$id] : 0;
     }
 
     public function getFirstToken(int $id): int
     {
-        return $this->cell(4, $id);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $id >= 0 && $id < $this->length ? $this->firstTokenCells[$id] : 0;
     }
 
     public function getLastToken(int $id): int
     {
-        return $this->cell(5, $id);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $id >= 0 && $id < $this->length ? $this->lastTokenCells[$id] : 0;
     }
 
     public function setColorType(int $id, int $colorType): void
     {
-        $this->cell(13, $id, $colorType);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        if ($id >= 0 && $id < $this->length) {
+            $this->colorCells[$id] = $colorType;
+        }
     }
 
     public function getColorType(int $id): int
     {
-        return $this->cell(13, $id);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $id >= 0 && $id < $this->length ? $this->colorCells[$id] : 0;
     }
 
     public function setFlags(int $id, int $flags): void
     {
-        $this->cell(12, $id, $flags);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        if ($id >= 0 && $id < $this->length) {
+            $this->flagCells[$id] = $flags;
+        }
     }
 
     public function getFlags(int $id): int
     {
-        return $this->cell(12, $id);
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $id >= 0 && $id < $this->length ? $this->flagCells[$id] : 0;
     }
 
     public function hasFlags(int $id, int $flag): bool
     {
-        return ($this->cell(12, $id) & $flag) === $flag;
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return (($id >= 0 && $id < $this->length ? $this->flagCells[$id] : 0) & $flag) === $flag;
+    }
+
+    /** the name of a node or a token: the string is read from the module once */
+    public function getName(int|AstArenaNode $id): string
+    {
+        if ($id instanceof AstArenaNode) {
+            $id = $id->getId();
+        }
+
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $this->strings[$id >= 0 && $id < $this->length ? $this->nameCells[$id] : 0] ??= Runtime::get()->direct('getName', $this, $id);
+    }
+
+    /** the selector of a rule: its name: the string is read from the module once */
+    public function getSelector(int|AstArenaNode $id): string
+    {
+        if ($id instanceof AstArenaNode) {
+            $id = $id->getId();
+        }
+
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $this->strings[$id >= 0 && $id < $this->length ? $this->nameCells[$id] : 0] ??= Runtime::get()->direct('getSelector', $this, $id);
+    }
+
+    /** the string value of a token: the string is read from the module once */
+    public function getValue(int|AstArenaNode $id): string
+    {
+        if ($id instanceof AstArenaNode) {
+            $id = $id->getId();
+        }
+
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $this->strings[$id >= 0 && $id < $this->length ? $this->valueCells[$id] : 0] ??= Runtime::get()->direct('getValue', $this, $id);
+    }
+
+    /** the unit of a dimension: the string is read from the module once */
+    public function getUnit(int|AstArenaNode $id): string
+    {
+        if ($id instanceof AstArenaNode) {
+            $id = $id->getId();
+        }
+
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $this->strings[$id >= 0 && $id < $this->length ? $this->unitCells[$id] : 0] ??= Runtime::get()->direct('getUnit', $this, $id);
+    }
+
+    /** the string value of a token: the string is read from the module once */
+    public function str(int|AstArenaNode $id): string
+    {
+        if ($id instanceof AstArenaNode) {
+            $id = $id->getId();
+        }
+
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        return $this->strings[$id >= 0 && $id < $this->length ? $this->valueCells[$id] : 0] ??= Runtime::get()->direct('str', $this, $id);
+    }
+
+    /**
+     * the name (nam) or the selector (sel) of the object view of a node, see AstArenaNode: null when the node has none
+     * (rust-css-parser: AstArenaNode::nam(), sel())
+     */
+    private function nodeName(int $id, bool $selector): ?string
+    {
+        if ($this->seen !== $this->epoch) {
+            $this->sync();
+        }
+
+        if ($id < 0 || $id >= $this->length) {
+            return null;
+        }
+
+        $type = $this->typeCells[$id];
+
+        if ($selector) {
+            $named = $type === EnumToken::RuleNodeType || $type === EnumToken::KeyframesRuleNodeType;
+        } else {
+            $named = match ($type) {
+                // the nodes: the at-rules and the declarations
+                EnumToken::AtRuleNodeType, EnumToken::KeyframesAtRuleNodeType, EnumToken::DeclarationNodeType,
+                EnumToken::CssVariableTokenType, EnumToken::CssVariableImportTokenType,
+                EnumToken::CssVariableDeclarationMapTokenType => true,
+                EnumToken::StyleSheetNodeType, EnumToken::RuleNodeType, EnumToken::KeyframesRuleNodeType,
+                EnumToken::CommentNodeType, EnumToken::CDOCOMMNodeType => false,
+                // the tokens: a name
+                default => $this->nameCells[$id] !== 0,
+            };
+        }
+
+        if (!$named) {
+            return null;
+        }
+
+        return $this->strings[$this->nameCells[$id]] ??= Runtime::get()->direct('getName', $this, $id);
     }
 
     /** the methods implemented by the module */
@@ -279,6 +531,11 @@ final class AstArena
         }
 
         $args = array_values($args);
+
+        // the string ids change
+        if ($name === 'compactStrings') {
+            $this->strings = [];
+        }
 
         // one or two ids: nothing is encoded
         if (is_int($args[0] ?? null) && (count($args) === 1 || (count($args) === 2 && is_int($args[1])))) {
@@ -337,11 +594,34 @@ final class AstArena
         Runtime::get()->release($this);
     }
 
-    private function cell(int $column, int $id, int|float|null $value = null): int|float
+    /**
+     * the columns are checked again: the module was called. they are kept when the memory of the module and the columns of
+     * the arena did not move
+     */
+    private function sync(): void
     {
         $runtime = Runtime::get();
 
-        return $runtime->cell($runtime->handle($this), $column, $id, $value);
+        if (!$this->bound) {
+            $this->epoch = &$runtime->epochReference();
+            $this->bound = true;
+        }
+
+        $base = $runtime->memoryBase();
+
+        if ($this->generation === null || $this->base != $base || $this->generation[0] !== $this->generationValue) {
+            [$this->length, $this->generation, $this->generationValue, [
+                $this->typeCells, $this->parentCells, $this->nextCells, $this->previousCells, $this->firstTokenCells,
+                $this->lastTokenCells, $this->firstChildCells, $this->lastChildCells, $this->nameCells, $this->valueCells,
+                $this->numberCells, $this->unitCells, $this->flagCells, $this->colorCells,
+            ]] = $runtime->cells($this, 14);
+            $this->walkerCells = [$this->typeCells, $this->nextCells, $this->previousCells, $this->firstTokenCells, $this->lastTokenCells, $this->firstChildCells, $this->lastChildCells, $this->flagCells];
+            // reading the columns calls the module
+            $base = $runtime->memoryBase();
+        }
+
+        $this->base = $base;
+        $this->seen = $this->epoch;
     }
 
     private static function id(int|AstArenaNode $node): int
