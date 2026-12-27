@@ -43,6 +43,9 @@ final class AstArenaNode implements \JsonSerializable
      * @param AstArena $arena
      * @param int $id
      */
+    /** @var ?\Closure(AstArena, int, bool): ?string the name or the selector of a node, see AstArena::nodeName() */
+    private static ?\Closure $name = null;
+
     public function __construct(private readonly AstArena $arena, private readonly int $id)
     {
     }
@@ -74,6 +77,13 @@ final class AstArenaNode implements \JsonSerializable
     {
         if ($name === 'typ') {
             return $this->arena->getType($this->id);
+        }
+
+        // the name and the selector: the columns and the strings of the arena, without a call
+        if ($name === 'nam' || $name === 'sel') {
+            self::$name ??= \Closure::bind(static fn (AstArena $arena, int $id, bool $selector): ?string => $arena->nodeName($id, $selector), null, AstArena::class);
+
+            return (self::$name)($this->arena, $this->id, $name === 'sel');
         }
 
         if (!in_array($name, self::PROPERTIES, true)) {

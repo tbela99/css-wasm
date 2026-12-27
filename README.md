@@ -63,6 +63,48 @@ echo $result->code;
 The documentation of the extension applies: [https://tbela99.github.io/css](https://tbela99.github.io/css), and
 [the WebAssembly page](https://tbela99.github.io/css/wasm.html) for the settings of the package.
 
+## Benchmark
+
+Minification of 12 stylesheets (Tailwind CSS, Bootstrap, Font Awesome, ...; 3,177,483 bytes): the size of the output, and
+the sum of the mean times of the files (Apple M2, PHP 8.6):
+
+| Library | Output | Reduction | Time |
+|---------|-------:|----------:|-----:|
+| [wikimedia/minify - 2.13.0](https://github.com/wikimedia/minify) | 2,538,612 bytes | -20.1% | 22 ms |
+| [tbela99/css (fast) - 2.7.0](https://github.com/tbela99/css) | 2,324,372 bytes | -26.8% | 54 ms |
+| [matthiasmullie/minify - 1.3.76](https://github.com/matthiasmullie/minify) | 2,543,054 bytes | -20.0% | 125 ms |
+| [tbela99/css - 2.7.0](https://github.com/tbela99/css) | 2,153,473 bytes | -32.2% | 131 ms |
+| **[tbela/css-wasm - 2.7.0](https://github.com/tbela99/css-wasm)** | **2,153,473 bytes** | **-32.2%** | **183 ms** |
+| [tubalmartin/cssmin - 4.1.1](https://github.com/tubalmartin/YUI-CSS-compressor-PHP-port) | 2,526,249 bytes | -20.5% | 358 ms |
+| [cerdic/css-tidy - 3.1.1](https://github.com/Cerdic/CSSTidy) | 2,499,217 bytes | -21.3% | 999 ms |
+| [wikimedia/less.php - 5.5.2](https://github.com/wikimedia/less.php) | 2,562,943 bytes | -19.3% | 2,083 ms |
+| [sabberworm/php-css-parser - 9.5.0](https://github.com/MyIntervals/PHP-CSS-Parser) | 2,516,244 bytes | -20.8% | 2,575 ms |
+| [scssphp/scssphp - 2.1.0](https://github.com/scssphp/scssphp) | 2,581,674 bytes | -18.8% | 6,220 ms |
+
+The output of the package is the output of the extension. `fast` is the extension with `fastMode`. The time does not
+include the load of the module by the first call of a process: about 6 ms from the cache, see
+[The compiled module](#the-compiled-module).
+
+The results of every file are in the [benchmark](https://tbela99.github.io/css/benchmark.html), and the comparison with
+the extension in [the WebAssembly page](https://tbela99.github.io/css/wasm.html#benchmark). To compare them on your
+machine: `php examples/benchmark.php /path/to/css_parser.so`.
+
+## Large files
+
+The package handles stylesheets of tens of megabytes. On `larger.css.txt` (23.5 MB) and `full.css.txt` (3.2 MB),
+median time of `transform()` (Apple M2, PHP 8.6):
+
+| Build | larger.css.txt | fastMode | full.css.txt | fastMode |
+|-------|---------------:|---------:|-------------:|---------:|
+| tbela/css-wasm 2.7.0 | 1,828 ms | 773 ms | 168 ms | 86 ms |
+| css_parser 2.7.0 (extension) | 1,485 ms | 512 ms | 119 ms | 57 ms |
+
+The default settings shrink `larger.css.txt` to 8.9 MB (-62.1%) and `full.css.txt` by 14.0%; `fastMode` is 2 to 3
+times faster, with a smaller reduction (0.8% and 11.6%). The AST is stored in the memory of the module, outside of the
+PHP heap, and released with the last reference to the result: `unset($result)` once the code is written. See
+[Large files](https://tbela99.github.io/css/performance.html#large-files) and the
+[large files benchmark](https://tbela99.github.io/css/benchmark.html#large).
+
 ## The compiled module
 
 wasmtime compiles the module to machine code, about 0.4 s. The compiled module is cached by default, in a directory

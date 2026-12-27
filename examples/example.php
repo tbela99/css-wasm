@@ -1,6 +1,7 @@
 <?php
 /**
- * The API of the css_parser extension, run by the WebAssembly module: this script runs unchanged with the extension.
+ * The stylesheets of a site, from the sources to the page. The API is the one of the css_parser extension: this script
+ * runs unchanged with the extension.
  *
  *     php bin/css-wasm-install           # once: the module, wasmtime and the compiled module
  *     php -d ffi.enable=1 examples/example.php
@@ -13,10 +14,9 @@ use TBela\CSS\ColorType;
 use TBela\CSS\EnumToken;
 use TBela\CSS\Features;
 
+use function TBela\CSS\bundle;
 use function TBela\CSS\convertColor;
-use function TBela\CSS\okLabDistance;
 use function TBela\CSS\parse;
-use function TBela\CSS\parseString;
 use function TBela\CSS\render;
 use function TBela\CSS\renderValue;
 use function TBela\CSS\transform;
@@ -26,78 +26,103 @@ require __DIR__ . '/../autoload.php';
 
 echo extension_loaded('css_parser') ? "the css_parser extension\n\n" : "the WebAssembly module\n\n";
 
-// ---- transform: parse, minify and render
+// ---- bundle: the @import rules are inlined, the css is minified, the nested rules are expanded for the older browsers
 
-$css = <<<'CSS'
-@import url("https://tracker.example/font.css");
-.card { color: #ff0000; width: calc(1px + max(2px, 3px)); background: light-dark(url(https://tracker.example/a.png), white) }
-.card { margin: 0 0 0 0; & .title { color: rgb(255 0 0) } }
-.empty {}
-CSS;
+// the files are in this array to keep the example in one file: without the load option, they are read from the disk
+$files = [
+    'app.css' => <<<'CSS'
+@import "theme.css";
+.hero { background: url("/img/hero.jpg") center / cover; padding: 16px 16px 16px 16px }
+.card {
+    color: var(--brand);
+    & .title { font-weight: bold }
+    &:hover { color: rgb(0 0 0 / 50%) }
+}
+.unused {}
+CSS,
+    'theme.css' => ':root { --brand: #663399; --accent: #ff4500; --gap: 16px }',
+];
 
-$result = transform($css, [
+$result = bundle('app.css', [
     'beautify' => true,
-    // the default features, and the nested rules are expanded
     'features' => Features::DEFAULT | Features::EXPAND_NESTING_RULES,
-    // the visitors: the @import rules and the declarations that load a resource are removed
+    'load' => fn (string|array $url): string => $files[basename(is_array($url) ? $url['absolute'] : $url)],
+    // the images are served by a CDN: the visitor is called with every url() of the stylesheet
     'visitor' => [
-        // @IMPORT and @\69mport are the same rule
-        'AtRule' => fn (AstArena $arena, int $id): ?array => preg_match('/^import$|\\\\/i', $arena->getName($id)) ? [] : null,
-        'Declaration' => function (AstArena $arena, int $id): ?array {
-            // the tokens of the value, the arguments of the functions included
-            foreach ($arena->walkValues($id) as $token) {
-                // -webkit-image-set("image.png" 1x) and src("image.png") are functions that load a string. a name with an
-                // escape (-webkit-image\2dset) is removed too
-                if ($arena->getType($token) === EnumToken::FunctionTokenType && preg_match('/^(-\w+-image-set|src)$|\\\\/i', $arena->getValue($token))) {
-                    return [];
+        'UrlFunctionTokenType' => function (AstArena $arena, int $id): void {
+            foreach ($arena->tokens($id) as $token) {
+                $value = $arena->getValue($token);
+                $quote = $value[0] ?? '';
+
+                // the url is a string with its quotes, or is not quoted
+                if (($quote === '"' || $quote === "'") && strlen($value) > 1 && $value[-1] === $quote) {
+                    $url = substr($value, 1, -1);
+                } else {
+                    $url = $value;
+                    $quote = '';
                 }
 
-                if (in_array($arena->getType($token), [EnumToken::UrlFunctionTokenType, EnumToken::UrlTokenTokenType, EnumToken::BadUrlTokenType, EnumToken::ImageFunctionTokenType, EnumToken::ImageTokenType], true)) {
-                    return [];
+                if (str_starts_with($url, '/img/')) {
+                    $arena->setValueString($token, $quote . 'https://cdn.example.com' . $url . $quote);
                 }
             }
-
-            return null;
         },
     ],
 ]);
 
-echo $result->code, PHP_EOL, PHP_EOL;
+echo "== bundle\n", $result->code, "\n\n";
+
+// ---- validation: the invalid declarations are reported with their location, and dropped ('lenient' => false)
+
+$css = <<<'CSS'
+.a {
+    color: red;
+    width: 10xp;
+    margin: 1px 2px
+}
+CSS;
+
+$result = transform($css, ['validation' => true, 'lenient' => false]);
+
+echo "== validation\n", $result->code, PHP_EOL;
 
 foreach ($result->errors as $error) {
-    echo 'error: ', $error['message'], PHP_EOL;
+    // the location is [source, line, column]
+    [, $line, $column] = $error['location'];
+    echo "line $line, column $column: ", $error['message'], PHP_EOL;
 }
 
-// the timings are numbers of milliseconds
-printf("parsed, minified and rendered in %.2f ms\n\n", $result->stats['total']);
+// ---- css modules: the class names are scoped, the mapping gives the names to write in the html
 
-// ---- the AST: an arena of nodes
+$result = transform('.button { color: white } .button-primary { background: navy }', ['module' => true, 'beautify' => true]);
 
-$parsed = parse('.a { color: red } .b { margin: 0 }');
+echo "\n== css modules\n", $result->code, PHP_EOL;
+printf("<button class=\"%s\">Save</button>\n\n", htmlspecialchars($result->mapping['button-primary']));
+
+// ---- the AST: read the colors of a theme, and convert them
+
+$parsed = parse($files['theme.css']);
 $arena = $parsed->arena;
 
-// the ids of the nodes of the tree
+echo "== theme colors\n";
+
 foreach ($arena->walk($parsed->ast) as $node) {
-    if ($arena->getType($node) === EnumToken::RuleNodeType) {
-        echo 'rule: ', $arena->getSelector($node), PHP_EOL;
+    if ($arena->getType($node) !== EnumToken::DeclarationNodeType) {
+        continue;
+    }
+
+    foreach ($arena->walkValues($node) as $token) {
+        if ($arena->getType($token) === EnumToken::ColorTokenType) {
+            // the converted color is rendered as it is: 'convertColor' => false
+            $color = renderValue($arena, convertColor($arena, $token, ColorType::OKLCH), ['convertColor' => false]);
+            echo $arena->getName($node), ': ', $color, PHP_EOL;
+        }
     }
 }
 
-// an object view of a node: its properties are read from and written to the arena
-$declaration = $arena->toObject($arena->find($parsed->ast, fn (AstArena $arena, int $id): bool => $arena->getType($id) === EnumToken::DeclarationNodeType));
-$declaration->nam = 'background-color';
+// ---- the AST: change a stylesheet, then render it
 
-echo render($arena, $parsed->ast)->code, PHP_EOL, PHP_EOL;
+$gap = $arena->find($parsed->ast, fn (AstArena $arena, int $id): bool => $arena->getType($id) === EnumToken::DeclarationNodeType && $arena->getName($id) === '--gap');
+$arena->toObject($gap)->nam = '--space';
 
-// ---- colors
-
-$value = parseString(null, 'red orangered');
-// the tokens: red, a whitespace, orangered
-[$red, , $orangered] = $value['tokens'];
-
-// the converted color is rendered as it is: 'convertColor' => false
-foreach (['oklch' => ColorType::OKLCH, 'rec2100-pq' => ColorType::REC2100_PQ] as $name => $type) {
-    echo "red in $name: ", renderValue($value['arena'], convertColor($value['arena'], $red, $type), ['convertColor' => false]), PHP_EOL;
-}
-
-printf("distance between red and orangered in the okLab space: %.4f\n", okLabDistance($value['arena'], $red, $orangered));
+echo "\n== renamed variable\n", render($arena, $parsed->ast)->code, PHP_EOL;
